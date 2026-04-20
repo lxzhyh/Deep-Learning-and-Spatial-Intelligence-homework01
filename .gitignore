@@ -1,3 +1,6 @@
 *.pdf
 *.txt
+*.md
+__pycache__
 EuroSAT_RGB/
+output/
