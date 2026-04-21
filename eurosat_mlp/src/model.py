@@ -1,27 +1,37 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, List, Sequence
+from typing import Sequence
 
 import numpy as np
 
 from .autograd import Tensor
 
 
+def resolve_init_scale(init: str, in_features: int) -> float:
+    key = init.lower()
+    if key in {"he", "kaiming"}:
+        return float(np.sqrt(2.0 / in_features))
+    if key in {"xavier", "glorot"}:
+        return float(np.sqrt(1.0 / in_features))
+    raise ValueError("init must be one of: he/kaiming, xavier/glorot")
+
+
 @dataclass
 class Linear:
     in_features: int
     out_features: int
+    init: str = "xavier"
 
     def __post_init__(self) -> None:
-        scale = np.sqrt(2.0 / self.in_features)
+        scale = resolve_init_scale(self.init, self.in_features)
         self.weight = Tensor(np.random.randn(self.in_features, self.out_features) * scale, requires_grad=True)
         self.bias = Tensor(np.zeros((1, self.out_features), dtype=np.float32), requires_grad=True)
 
     def __call__(self, x: Tensor) -> Tensor:
         return x @ self.weight + self.bias
 
-    def parameters(self) -> List[Tensor]:
+    def parameters(self) -> list[Tensor]:
         return [self.weight, self.bias]
 
 
@@ -43,11 +53,12 @@ class MLP3Layer:
             raise ValueError("activation must be one of: relu, sigmoid, tanh")
 
         h1, h2 = hidden_dims
-        self.fc1 = Linear(input_dim, h1)
-        self.fc2 = Linear(h1, h2)
-        self.fc3 = Linear(h2, num_classes)
+        hidden_init = "he" if self.activation == "relu" else "xavier"
+        self.fc1 = Linear(input_dim, h1, init=hidden_init)
+        self.fc2 = Linear(h1, h2, init=hidden_init)
+        self.fc3 = Linear(h2, num_classes, init="xavier")
 
-    def _activate(self, x: Tensor) -> Tensor:
+    def activate(self, x: Tensor) -> Tensor:
         if self.activation == "relu":
             return x.relu()
         if self.activation == "sigmoid":
@@ -55,19 +66,18 @@ class MLP3Layer:
         return x.tanh()
 
     def forward(self, x: Tensor) -> Tensor:
-        x = self._activate(self.fc1(x))
-        x = self._activate(self.fc2(x))
+        x = self.activate(self.fc1(x))
+        x = self.activate(self.fc2(x))
         logits = self.fc3(x)
         return logits
 
     def __call__(self, x: Tensor) -> Tensor:
         return self.forward(x)
 
-    def parameters(self) -> List[Tensor]:
-        params: List[Tensor] = []
-        params.extend(self.fc1.parameters())
-        params.extend(self.fc2.parameters())
-        params.extend(self.fc3.parameters())
+    def parameters(self) -> list[Tensor]:
+        params: list[Tensor] = []
+        for layer in (self.fc1, self.fc2, self.fc3):
+            params.extend(layer.parameters())
         return params
 
     def zero_grad(self) -> None:

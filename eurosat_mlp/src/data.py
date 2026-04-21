@@ -3,25 +3,48 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from typing import Iterable, Iterator, List, Sequence, Tuple
+from typing import Iterator, Sequence
 
 import numpy as np
 from PIL import Image
 
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
-Sample = Tuple[str, int]
+Sample = tuple[str, int]
 
 
 @dataclass
 class DataSplit:
-    class_names: List[str]
-    train: List[Sample]
-    val: List[Sample]
-    test: List[Sample]
+    class_names: list[str]
+    train: list[Sample]
+    val: list[Sample]
+    test: list[Sample]
 
 
-def list_classes(data_root: str) -> List[str]:
+def resolve_counts(n: int, val_ratio: float, test_ratio: float) -> tuple[int, int, int]:
+    n_test = max(1, int(round(n * test_ratio)))
+    n_val = max(1, int(round(n * val_ratio)))
+
+    if n_test + n_val >= n:
+        n_test = max(1, int(n * test_ratio))
+        n_val = max(1, int(n * val_ratio))
+        if n_test + n_val >= n:
+            n_val = max(1, n - n_test - 1)
+        if n_test + n_val >= n:
+            n_test = max(1, n - n_val - 1)
+
+    n_train = n - n_val - n_test
+    if n_train < 1:
+        n_train = 1
+        if n_val > 1:
+            n_val -= 1
+        elif n_test > 1:
+            n_test -= 1
+
+    return n_train, n_val, n_test
+
+
+def list_classes(data_root: str) -> list[str]:
     class_names = [
         d
         for d in os.listdir(data_root)
@@ -31,9 +54,9 @@ def list_classes(data_root: str) -> List[str]:
     return class_names
 
 
-def scan_dataset(data_root: str) -> tuple[List[str], List[Sample]]:
+def scan_dataset(data_root: str) -> tuple[list[str], list[Sample]]:
     class_names = list_classes(data_root)
-    samples: List[Sample] = []
+    samples: list[Sample] = []
 
     for label, class_name in enumerate(class_names):
         class_dir = os.path.join(data_root, class_name)
@@ -59,39 +82,19 @@ def stratified_split(
         raise ValueError("val_ratio + test_ratio must be < 1")
 
     rng = np.random.default_rng(seed)
-    by_class: dict[int, List[str]] = {i: [] for i in range(len(class_names))}
+    by_class: dict[int, list[str]] = {i: [] for i in range(len(class_names))}
     for path, label in samples:
         by_class[label].append(path)
 
-    train: List[Sample] = []
-    val: List[Sample] = []
-    test: List[Sample] = []
+    train: list[Sample] = []
+    val: list[Sample] = []
+    test: list[Sample] = []
 
     for label, paths in by_class.items():
         paths = list(paths)
         rng.shuffle(paths)
         n = len(paths)
-
-        n_test = int(round(n * test_ratio))
-        n_val = int(round(n * val_ratio))
-        n_test = max(1, n_test)
-        n_val = max(1, n_val)
-
-        if n_test + n_val >= n:
-            n_test = max(1, int(n * test_ratio))
-            n_val = max(1, int(n * val_ratio))
-            if n_test + n_val >= n:
-                n_val = max(1, n - n_test - 1)
-            if n_test + n_val >= n:
-                n_test = max(1, n - n_val - 1)
-
-        n_train = n - n_val - n_test
-        if n_train < 1:
-            n_train = 1
-            if n_val > 1:
-                n_val -= 1
-            elif n_test > 1:
-                n_test -= 1
+        n_train, n_val, n_test = resolve_counts(n, val_ratio, test_ratio)
 
         train_paths = paths[:n_train]
         val_paths = paths[n_train : n_train + n_val]
@@ -157,7 +160,7 @@ def compute_channel_stats(
     pixel_count = 0
 
     for idx in indices:
-        path, _ = samples[int(idx)]
+        path, label = samples[int(idx)]
         arr = load_image(path, image_size)
         flat = arr.reshape(-1, 3)
         pixel_sum += flat.sum(axis=0)
@@ -200,16 +203,16 @@ class BatchIterator:
         n = len(self.samples)
         return (n + self.batch_size - 1) // self.batch_size
 
-    def __iter__(self) -> Iterator[tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, List[str]]]:
+    def __iter__(self) -> Iterator[tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, list[str]]]:
         indices = np.arange(len(self.samples))
         if self.shuffle:
             self.rng.shuffle(indices)
 
         for start in range(0, len(indices), self.batch_size):
             batch_indices = indices[start : start + self.batch_size]
-            images: List[np.ndarray] = []
-            labels: List[int] = []
-            paths: List[str] = []
+            images: list[np.ndarray] = []
+            labels: list[int] = []
+            paths: list[str] = []
 
             for idx in batch_indices:
                 path, label = self.samples[int(idx)]

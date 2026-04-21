@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import os
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List, Sequence
+from typing import Any, Sequence
 
 import numpy as np
 
 from .autograd import Tensor
 from .data import BatchIterator, DataSplit, compute_channel_stats, load_split, save_split, scan_dataset, stratified_split
-from .io_utils import ensure_dir, load_json, save_checkpoint, save_json
+from .io_utils import ensure_dir, save_checkpoint, save_json
 from .losses import l2_regularization, softmax_cross_entropy
 from .metrics import accuracy_score, confusion_matrix
 from .model import MLP3Layer
@@ -41,13 +41,7 @@ class TrainConfig:
     run_test_after_train: bool = True
 
 
-def _softmax(logits: np.ndarray) -> np.ndarray:
-    shifted = logits - logits.max(axis=1, keepdims=True)
-    exps = np.exp(shifted)
-    return exps / exps.sum(axis=1, keepdims=True)
-
-
-def _prepare_split(config: TrainConfig) -> DataSplit:
+def prepare_split(config: TrainConfig) -> DataSplit:
     if os.path.exists(config.split_path):
         return load_split(config.split_path)
 
@@ -64,7 +58,7 @@ def _prepare_split(config: TrainConfig) -> DataSplit:
     return split
 
 
-def _compute_or_load_stats(config: TrainConfig, split: DataSplit) -> tuple[np.ndarray, np.ndarray]:
+def compute_or_load_stats(config: TrainConfig, split: DataSplit) -> tuple[np.ndarray, np.ndarray]:
     stats_path = os.path.join(config.output_dir, "normalization_stats.npz")
     if os.path.exists(stats_path):
         stats = np.load(stats_path)
@@ -80,23 +74,64 @@ def _compute_or_load_stats(config: TrainConfig, split: DataSplit) -> tuple[np.nd
     return mean, std
 
 
-def _eval_model(
+def make_loader(
+    samples: Sequence[tuple[str, int]],
+    config: TrainConfig,
+    mean: np.ndarray,
+    std: np.ndarray,
+    *,
+    shuffle: bool,
+    seed: int,
+    return_paths: bool = False,
+) -> BatchIterator:
+    return BatchIterator(
+        samples,
+        batch_size=config.batch_size,
+        image_size=config.image_size,
+        mean=mean,
+        std=std,
+        flatten=True,
+        shuffle=shuffle,
+        seed=seed,
+        return_paths=return_paths,
+    )
+
+
+def write_confusion_files(output_dir: str, cm: np.ndarray) -> None:
+    np.save(os.path.join(output_dir, "test_confusion_matrix.npy"), cm)
+    np.savetxt(os.path.join(output_dir, "test_confusion_matrix.csv"), cm, fmt="%d", delimiter=",")
+
+
+def load_state_dict_from_checkpoint(checkpoint_path: str) -> dict[str, np.ndarray]:
+    with np.load(checkpoint_path, allow_pickle=False) as checkpoint:
+        return {
+            key.split("state::", 1)[1]: checkpoint[key].copy()
+            for key in checkpoint.files
+            if key.startswith("state::")
+        }
+
+
+def eval_model(
     model: MLP3Layer,
     iterator: BatchIterator,
     num_classes: int,
     l2_lambda: float,
-) -> Dict[str, Any]:
-    all_true: List[np.ndarray] = []
-    all_pred: List[np.ndarray] = []
+) -> dict[str, Any]:
+    all_true: list[np.ndarray] = []
+    all_pred: list[np.ndarray] = []
     total_loss = 0.0
     total_count = 0
 
     for x, y in iterator:
         logits = model(Tensor(x, requires_grad=False))
+        if not np.all(np.isfinite(logits.data)):
+            raise FloatingPointError("non-finite logits encountered during evaluation")
         ce = softmax_cross_entropy(logits, y)
         loss = ce
         if l2_lambda > 0:
             loss = ce + (l2_lambda * l2_regularization(model.parameters()))
+        if not np.isfinite(float(loss.data)):
+            raise FloatingPointError("non-finite loss encountered during evaluation")
 
         preds = np.argmax(logits.data, axis=1)
 
@@ -120,7 +155,7 @@ def _eval_model(
     }
 
 
-def _collect_misclassified_records(
+def collect_misclassified_records(
     model: MLP3Layer,
     iterator: BatchIterator,
     class_names: Sequence[str],
@@ -148,14 +183,14 @@ def _collect_misclassified_records(
     return records
 
 
-def _train_one_epoch(
+def train_one_epoch(
     model: MLP3Layer,
     optimizer: SGD,
     iterator: BatchIterator,
     l2_lambda: float,
-) -> Dict[str, float]:
-    all_true: List[np.ndarray] = []
-    all_pred: List[np.ndarray] = []
+) -> dict[str, float]:
+    all_true: list[np.ndarray] = []
+    all_pred: list[np.ndarray] = []
     total_loss = 0.0
     total_count = 0
 
@@ -163,10 +198,14 @@ def _train_one_epoch(
         optimizer.zero_grad()
 
         logits = model(Tensor(x, requires_grad=False))
+        if not np.all(np.isfinite(logits.data)):
+            raise FloatingPointError("non-finite logits encountered during training")
         ce = softmax_cross_entropy(logits, y)
         loss = ce
         if l2_lambda > 0:
             loss = ce + (l2_lambda * l2_regularization(model.parameters()))
+        if not np.isfinite(float(loss.data)):
+            raise FloatingPointError("non-finite loss encountered during training")
 
         loss.backward()
         optimizer.step()
@@ -188,18 +227,18 @@ def _train_one_epoch(
     }
 
 
-def _config_to_serializable(config: TrainConfig) -> dict[str, Any]:
+def config_to_serializable(config: TrainConfig) -> dict[str, Any]:
     payload = asdict(config)
     payload["hidden_dims"] = list(config.hidden_dims)
     return payload
 
 
-def train_model(config: TrainConfig) -> Dict[str, Any]:
+def train_model(config: TrainConfig) -> dict[str, Any]:
     np.random.seed(config.seed)
     ensure_dir(config.output_dir)
 
-    split = _prepare_split(config)
-    mean, std = _compute_or_load_stats(config, split)
+    split = prepare_split(config)
+    mean, std = compute_or_load_stats(config, split)
 
     num_classes = len(split.class_names)
     input_dim = config.image_size * config.image_size * 3
@@ -210,9 +249,9 @@ def train_model(config: TrainConfig) -> Dict[str, Any]:
         num_classes=num_classes,
         activation=config.activation,
     )
-    optimizer = SGD(model.parameters(), lr=config.learning_rate)
+    optimizer = SGD(model.parameters(), lr=config.learning_rate, max_grad_norm=5.0)
 
-    history: dict[str, list[float]] = {
+    history = {
         "train_loss": [],
         "val_loss": [],
         "train_acc": [],
@@ -225,31 +264,11 @@ def train_model(config: TrainConfig) -> Dict[str, Any]:
 
     current_lr = config.learning_rate
     for epoch in range(1, config.epochs + 1):
-        train_loader = BatchIterator(
-            split.train,
-            batch_size=config.batch_size,
-            image_size=config.image_size,
-            mean=mean,
-            std=std,
-            flatten=True,
-            shuffle=True,
-            seed=config.seed + epoch,
-            return_paths=False,
-        )
-        val_loader = BatchIterator(
-            split.val,
-            batch_size=config.batch_size,
-            image_size=config.image_size,
-            mean=mean,
-            std=std,
-            flatten=True,
-            shuffle=False,
-            seed=config.seed,
-            return_paths=False,
-        )
+        train_loader = make_loader(split.train, config, mean, std, shuffle=True, seed=config.seed + epoch)
+        val_loader = make_loader(split.val, config, mean, std, shuffle=False, seed=config.seed)
 
-        train_result = _train_one_epoch(model, optimizer, train_loader, config.l2_lambda)
-        val_result = _eval_model(model, val_loader, num_classes, config.l2_lambda)
+        train_result = train_one_epoch(model, optimizer, train_loader, config.l2_lambda)
+        val_result = eval_model(model, val_loader, num_classes, config.l2_lambda)
 
         history["train_loss"].append(float(train_result["loss"]))
         history["val_loss"].append(float(val_result["loss"]))
@@ -272,7 +291,7 @@ def train_model(config: TrainConfig) -> Dict[str, Any]:
                 class_names=split.class_names,
                 mean=mean,
                 std=std,
-                config=_config_to_serializable(config),
+                config=config_to_serializable(config),
                 epoch=epoch,
                 val_acc=best_val_acc,
             )
@@ -283,28 +302,12 @@ def train_model(config: TrainConfig) -> Dict[str, Any]:
     save_json(os.path.join(config.output_dir, "history.json"), history)
     plot_training_curves(history, os.path.join(config.output_dir, "training_curves.png"))
 
-    best_ckpt = np.load(checkpoint_path, allow_pickle=False)
-    state = {
-        key.split("state::", 1)[1]: best_ckpt[key]
-        for key in best_ckpt.files
-        if key.startswith("state::")
-    }
-    model.load_state_dict(state)
+    model.load_state_dict(load_state_dict_from_checkpoint(checkpoint_path))
 
-    val_loader = BatchIterator(
-        split.val,
-        batch_size=config.batch_size,
-        image_size=config.image_size,
-        mean=mean,
-        std=std,
-        flatten=True,
-        shuffle=False,
-        seed=config.seed,
-        return_paths=False,
-    )
-    best_val_result = _eval_model(model, val_loader, num_classes, config.l2_lambda)
+    val_loader = make_loader(split.val, config, mean, std, shuffle=False, seed=config.seed)
+    best_val_result = eval_model(model, val_loader, num_classes, config.l2_lambda)
 
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "best_val_acc": float(best_val_result["acc"]),
         "best_val_loss": float(best_val_result["loss"]),
         "checkpoint_path": checkpoint_path,
@@ -313,27 +316,10 @@ def train_model(config: TrainConfig) -> Dict[str, Any]:
     }
 
     if config.run_test_after_train:
-        test_loader = BatchIterator(
-            split.test,
-            batch_size=config.batch_size,
-            image_size=config.image_size,
-            mean=mean,
-            std=std,
-            flatten=True,
-            shuffle=False,
-            seed=config.seed,
-            return_paths=False,
-        )
-        test_result = _eval_model(model, test_loader, num_classes, config.l2_lambda)
+        test_loader = make_loader(split.test, config, mean, std, shuffle=False, seed=config.seed)
+        test_result = eval_model(model, test_loader, num_classes, config.l2_lambda)
         test_cm = test_result["cm"]
-
-        np.save(os.path.join(config.output_dir, "test_confusion_matrix.npy"), test_cm)
-        np.savetxt(
-            os.path.join(config.output_dir, "test_confusion_matrix.csv"),
-            test_cm,
-            fmt="%d",
-            delimiter=",",
-        )
+        write_confusion_files(config.output_dir, test_cm)
 
         plot_confusion_matrix(
             test_cm,
@@ -347,18 +333,16 @@ def train_model(config: TrainConfig) -> Dict[str, Any]:
             max_filters=64,
         )
 
-        test_loader_with_paths = BatchIterator(
+        test_loader_with_paths = make_loader(
             split.test,
-            batch_size=config.batch_size,
-            image_size=config.image_size,
-            mean=mean,
-            std=std,
-            flatten=True,
+            config,
+            mean,
+            std,
             shuffle=False,
             seed=config.seed,
             return_paths=True,
         )
-        misclassified = _collect_misclassified_records(
+        misclassified = collect_misclassified_records(
             model,
             test_loader_with_paths,
             class_names=split.class_names,
@@ -388,7 +372,7 @@ def evaluate_checkpoint(
     split_path: str,
     output_dir: str,
     batch_size: int = 128,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     ensure_dir(output_dir)
 
     from .io_utils import load_checkpoint
@@ -423,11 +407,10 @@ def evaluate_checkpoint(
         seed=int(config.get("seed", 42)),
         return_paths=False,
     )
-    test_result = _eval_model(model, test_loader, len(class_names), l2_lambda=float(config.get("l2_lambda", 0.0)))
+    test_result = eval_model(model, test_loader, len(class_names), l2_lambda=float(config.get("l2_lambda", 0.0)))
 
     cm = test_result["cm"]
-    np.save(os.path.join(output_dir, "test_confusion_matrix.npy"), cm)
-    np.savetxt(os.path.join(output_dir, "test_confusion_matrix.csv"), cm, fmt="%d", delimiter=",")
+    write_confusion_files(output_dir, cm)
     plot_confusion_matrix(cm, class_names, os.path.join(output_dir, "test_confusion_matrix.png"))
 
     summary = {

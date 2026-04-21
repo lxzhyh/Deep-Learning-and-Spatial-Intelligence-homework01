@@ -1,20 +1,21 @@
 from __future__ import annotations
 
-from typing import Callable, Iterable, Optional, Sequence, Tuple
+from typing import Callable, Sequence
 
 import numpy as np
 
 
 ArrayLike = np.ndarray | float | int
+Shape = tuple[int, ...]
 
 
-def _to_numpy(data: ArrayLike) -> np.ndarray:
+def to_numpy(data: ArrayLike) -> np.ndarray:
     if isinstance(data, np.ndarray):
         return data.astype(np.float32, copy=False)
     return np.array(data, dtype=np.float32)
 
 
-def _sum_to_shape(grad: np.ndarray, target_shape: Tuple[int, ...]) -> np.ndarray:
+def sum_to_shape(grad: np.ndarray, target_shape: Shape) -> np.ndarray:
     """Reduce a broadcasted gradient back to the original tensor shape."""
     if grad.shape == target_shape:
         return grad
@@ -29,23 +30,27 @@ def _sum_to_shape(grad: np.ndarray, target_shape: Tuple[int, ...]) -> np.ndarray
     return grad.reshape(target_shape)
 
 
+def as_tensor(value: ArrayLike | "Tensor") -> "Tensor":
+    return value if isinstance(value, Tensor) else Tensor(value)
+
+
 class Tensor:
     def __init__(
         self,
         data: ArrayLike,
         requires_grad: bool = False,
-        _children: Sequence["Tensor"] = (),
-        _op: str = "",
+        children: Sequence["Tensor"] = (),
+        op: str = "",
     ) -> None:
-        self.data = _to_numpy(data)
+        self.data = to_numpy(data)
         self.requires_grad = requires_grad
-        self.grad: Optional[np.ndarray] = np.zeros_like(self.data, dtype=np.float32) if requires_grad else None
-        self._prev = set(_children)
-        self._op = _op
-        self._backward: Callable[[], None] = lambda: None
+        self.grad: np.ndarray | None = np.zeros_like(self.data, dtype=np.float32) if requires_grad else None
+        self.parents = set(children)
+        self.op = op
+        self.backward_fn: Callable[[], None] = lambda: None
 
     @property
-    def shape(self) -> Tuple[int, ...]:
+    def shape(self) -> Shape:
         return self.data.shape
 
     def __repr__(self) -> str:
@@ -56,23 +61,23 @@ class Tensor:
             self.grad = np.zeros_like(self.data, dtype=np.float32)
 
     def __add__(self, other: ArrayLike | "Tensor") -> "Tensor":
-        other_t = other if isinstance(other, Tensor) else Tensor(other)
+        other_t = as_tensor(other)
         out = Tensor(
             self.data + other_t.data,
             requires_grad=self.requires_grad or other_t.requires_grad,
-            _children=(self, other_t),
-            _op="add",
+            children=(self, other_t),
+            op="add",
         )
 
-        def _backward() -> None:
+        def backward_fn() -> None:
             if out.grad is None:
                 return
             if self.requires_grad:
-                self.grad += _sum_to_shape(out.grad, self.shape)
+                self.grad += sum_to_shape(out.grad, self.shape)
             if other_t.requires_grad:
-                other_t.grad += _sum_to_shape(out.grad, other_t.shape)
+                other_t.grad += sum_to_shape(out.grad, other_t.shape)
 
-        out._backward = _backward
+        out.backward_fn = backward_fn
         return out
 
     def __radd__(self, other: ArrayLike | "Tensor") -> "Tensor":
@@ -88,47 +93,47 @@ class Tensor:
         return self * -1.0
 
     def __mul__(self, other: ArrayLike | "Tensor") -> "Tensor":
-        other_t = other if isinstance(other, Tensor) else Tensor(other)
+        other_t = as_tensor(other)
         out = Tensor(
             self.data * other_t.data,
             requires_grad=self.requires_grad or other_t.requires_grad,
-            _children=(self, other_t),
-            _op="mul",
+            children=(self, other_t),
+            op="mul",
         )
 
-        def _backward() -> None:
+        def backward_fn() -> None:
             if out.grad is None:
                 return
             if self.requires_grad:
-                self.grad += _sum_to_shape(out.grad * other_t.data, self.shape)
+                self.grad += sum_to_shape(out.grad * other_t.data, self.shape)
             if other_t.requires_grad:
-                other_t.grad += _sum_to_shape(out.grad * self.data, other_t.shape)
+                other_t.grad += sum_to_shape(out.grad * self.data, other_t.shape)
 
-        out._backward = _backward
+        out.backward_fn = backward_fn
         return out
 
     def __rmul__(self, other: ArrayLike | "Tensor") -> "Tensor":
         return self * other
 
     def __truediv__(self, other: ArrayLike | "Tensor") -> "Tensor":
-        other_t = other if isinstance(other, Tensor) else Tensor(other)
+        other_t = as_tensor(other)
         return self * (other_t ** -1.0)
 
     def __pow__(self, power: float) -> "Tensor":
         out = Tensor(
             self.data ** power,
             requires_grad=self.requires_grad,
-            _children=(self,),
-            _op="pow",
+            children=(self,),
+            op="pow",
         )
 
-        def _backward() -> None:
+        def backward_fn() -> None:
             if out.grad is None:
                 return
             if self.requires_grad:
                 self.grad += out.grad * (power * (self.data ** (power - 1)))
 
-        out._backward = _backward
+        out.backward_fn = backward_fn
         return out
 
     def __matmul__(self, other: "Tensor") -> "Tensor":
@@ -138,11 +143,11 @@ class Tensor:
         out = Tensor(
             self.data @ other.data,
             requires_grad=self.requires_grad or other.requires_grad,
-            _children=(self, other),
-            _op="matmul",
+            children=(self, other),
+            op="matmul",
         )
 
-        def _backward() -> None:
+        def backward_fn() -> None:
             if out.grad is None:
                 return
             if self.requires_grad:
@@ -150,18 +155,18 @@ class Tensor:
             if other.requires_grad:
                 other.grad += self.data.T @ out.grad
 
-        out._backward = _backward
+        out.backward_fn = backward_fn
         return out
 
-    def sum(self, axis: Optional[int | Tuple[int, ...]] = None, keepdims: bool = False) -> "Tensor":
+    def sum(self, axis: int | Shape | None = None, keepdims: bool = False) -> "Tensor":
         out = Tensor(
             self.data.sum(axis=axis, keepdims=keepdims),
             requires_grad=self.requires_grad,
-            _children=(self,),
-            _op="sum",
+            children=(self,),
+            op="sum",
         )
 
-        def _backward() -> None:
+        def backward_fn() -> None:
             if out.grad is None:
                 return
             if not self.requires_grad:
@@ -179,10 +184,10 @@ class Tensor:
                     grad = np.expand_dims(grad, axis=ax)
             self.grad += np.broadcast_to(grad, self.data.shape)
 
-        out._backward = _backward
+        out.backward_fn = backward_fn
         return out
 
-    def mean(self, axis: Optional[int | Tuple[int, ...]] = None, keepdims: bool = False) -> "Tensor":
+    def mean(self, axis: int | Shape | None = None, keepdims: bool = False) -> "Tensor":
         if axis is None:
             denom = float(self.data.size)
         else:
@@ -196,17 +201,17 @@ class Tensor:
         out = Tensor(
             np.maximum(0.0, self.data),
             requires_grad=self.requires_grad,
-            _children=(self,),
-            _op="relu",
+            children=(self,),
+            op="relu",
         )
 
-        def _backward() -> None:
+        def backward_fn() -> None:
             if out.grad is None:
                 return
             if self.requires_grad:
                 self.grad += out.grad * (self.data > 0)
 
-        out._backward = _backward
+        out.backward_fn = backward_fn
         return out
 
     def sigmoid(self) -> "Tensor":
@@ -214,17 +219,17 @@ class Tensor:
         out = Tensor(
             sig,
             requires_grad=self.requires_grad,
-            _children=(self,),
-            _op="sigmoid",
+            children=(self,),
+            op="sigmoid",
         )
 
-        def _backward() -> None:
+        def backward_fn() -> None:
             if out.grad is None:
                 return
             if self.requires_grad:
                 self.grad += out.grad * sig * (1.0 - sig)
 
-        out._backward = _backward
+        out.backward_fn = backward_fn
         return out
 
     def tanh(self) -> "Tensor":
@@ -232,20 +237,20 @@ class Tensor:
         out = Tensor(
             t,
             requires_grad=self.requires_grad,
-            _children=(self,),
-            _op="tanh",
+            children=(self,),
+            op="tanh",
         )
 
-        def _backward() -> None:
+        def backward_fn() -> None:
             if out.grad is None:
                 return
             if self.requires_grad:
                 self.grad += out.grad * (1.0 - (t ** 2))
 
-        out._backward = _backward
+        out.backward_fn = backward_fn
         return out
 
-    def backward(self, grad: Optional[np.ndarray] = None) -> None:
+    def backward(self, grad: np.ndarray | None = None) -> None:
         if grad is None:
             if self.data.size != 1:
                 raise RuntimeError("grad must be specified for non-scalar tensors")
@@ -258,7 +263,7 @@ class Tensor:
             if node in visited:
                 return
             visited.add(node)
-            for parent in node._prev:
+            for parent in node.parents:
                 build(parent)
             topo.append(node)
 
@@ -266,7 +271,7 @@ class Tensor:
 
         self.grad = grad.astype(np.float32, copy=False)
         for node in reversed(topo):
-            node._backward()
+            node.backward_fn()
 
 
 def tensor(data: ArrayLike, requires_grad: bool = False) -> Tensor:

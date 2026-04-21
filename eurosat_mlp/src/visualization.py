@@ -1,12 +1,23 @@
 from __future__ import annotations
 
 import math
-import os
 from typing import Sequence
 
 import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image
+
+
+def save_figure(fig: plt.Figure, out_path: str, dpi: int = 180) -> None:
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=dpi)
+    plt.close(fig)
+
+
+def axes_grid(axes: plt.Axes | np.ndarray, rows: int) -> np.ndarray:
+    if rows == 1:
+        return np.array([axes])
+    return np.asarray(axes)
 
 
 def plot_training_curves(history: dict[str, list[float]], out_path: str) -> None:
@@ -32,9 +43,7 @@ def plot_training_curves(history: dict[str, list[float]], out_path: str) -> None
     axes[1].grid(alpha=0.3)
     axes[1].legend()
 
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=180)
-    plt.close(fig)
+    save_figure(fig, out_path)
 
 
 def plot_confusion_matrix(cm: np.ndarray, class_names: Sequence[str], out_path: str) -> None:
@@ -56,9 +65,7 @@ def plot_confusion_matrix(cm: np.ndarray, class_names: Sequence[str], out_path: 
             color = "white" if cm[i, j] > threshold else "black"
             ax.text(j, i, str(cm[i, j]), ha="center", va="center", color=color, fontsize=8)
 
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=180)
-    plt.close(fig)
+    save_figure(fig, out_path)
 
 
 def plot_first_layer_weights(
@@ -72,8 +79,7 @@ def plot_first_layer_weights(
     rows = int(math.ceil(num_filters / cols))
 
     fig, axes = plt.subplots(rows, cols, figsize=(cols * 2, rows * 2))
-    if rows == 1:
-        axes = np.array([axes])
+    axes = axes_grid(axes, rows)
 
     for idx in range(rows * cols):
         ax = axes[idx // cols, idx % cols]
@@ -89,9 +95,7 @@ def plot_first_layer_weights(
         ax.set_title(f"N{idx}", fontsize=8)
 
     fig.suptitle("First-Layer Weights as Spatial Patterns", fontsize=12)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=180)
-    plt.close(fig)
+    save_figure(fig, out_path)
 
 
 def plot_misclassified_samples(
@@ -106,9 +110,7 @@ def plot_misclassified_samples(
     cols = 4
     rows = int(math.ceil(len(records) / cols))
     fig, axes = plt.subplots(rows, cols, figsize=(cols * 4, rows * 4))
-
-    if rows == 1:
-        axes = np.array([axes])
+    axes = axes_grid(axes, rows)
 
     for idx in range(rows * cols):
         ax = axes[idx // cols, idx % cols]
@@ -123,6 +125,4 @@ def plot_misclassified_samples(
         ax.set_title(f"T:{rec['true_name']}  P:{rec['pred_name']}", fontsize=9)
 
     fig.suptitle("Misclassified Test Samples", fontsize=12)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=180)
-    plt.close(fig)
+    save_figure(fig, out_path)

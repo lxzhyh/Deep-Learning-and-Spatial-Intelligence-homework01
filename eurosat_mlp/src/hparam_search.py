@@ -4,7 +4,7 @@ import csv
 import itertools
 import os
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -32,8 +32,8 @@ class SearchConfig:
     random_trials: int = 10
 
 
-def _grid_candidates(config: SearchConfig) -> List[Dict[str, Any]]:
-    combos = []
+def grid_candidates(config: SearchConfig) -> list[dict[str, Any]]:
+    combos: list[dict[str, Any]] = []
     for lr, l2_lambda, hidden_dims, activation in itertools.product(
         config.lr_values,
         config.l2_values,
@@ -51,9 +51,9 @@ def _grid_candidates(config: SearchConfig) -> List[Dict[str, Any]]:
     return combos
 
 
-def _random_candidates(config: SearchConfig) -> List[Dict[str, Any]]:
+def random_candidates(config: SearchConfig) -> list[dict[str, Any]]:
     rng = np.random.default_rng(config.seed)
-    combos: List[Dict[str, Any]] = []
+    combos: list[dict[str, Any]] = []
 
     for _ in range(config.random_trials):
         lr = float(rng.choice(np.array(config.lr_values, dtype=np.float64)))
@@ -73,70 +73,57 @@ def _random_candidates(config: SearchConfig) -> List[Dict[str, Any]]:
     return combos
 
 
-def run_search(config: SearchConfig) -> Dict[str, Any]:
-    ensure_dir(config.output_dir)
-
-    mode = config.mode.lower()
-    if mode not in {"grid", "random"}:
-        raise ValueError("mode must be 'grid' or 'random'")
-
-    candidates = _grid_candidates(config) if mode == "grid" else _random_candidates(config)
-
-    results: List[Dict[str, Any]] = []
-    for idx, cand in enumerate(candidates, start=1):
-        trial_dir = os.path.join(config.output_dir, f"trial_{idx:03d}")
-        ensure_dir(trial_dir)
-
-        print(
-            f"[Search {idx}/{len(candidates)}] "
-            f"lr={cand['learning_rate']}, l2={cand['l2_lambda']}, "
-            f"hidden={cand['hidden_dims']}, act={cand['activation']}"
-        )
-
-        train_cfg = TrainConfig(
-            data_root=config.data_root,
-            output_dir=trial_dir,
-            split_path=config.split_path,
-            image_size=config.image_size,
-            batch_size=config.batch_size,
-            epochs=config.epochs,
-            learning_rate=float(cand["learning_rate"]),
-            lr_decay=config.lr_decay,
-            hidden_dims=tuple(cand["hidden_dims"]),
-            activation=str(cand["activation"]),
-            l2_lambda=float(cand["l2_lambda"]),
-            val_ratio=config.val_ratio,
-            test_ratio=config.test_ratio,
-            seed=config.seed + idx,
-            run_test_after_train=False,
-        )
-        trial_result = train_model(train_cfg)
-
-        item = {
-            "trial": idx,
-            "learning_rate": float(cand["learning_rate"]),
-            "l2_lambda": float(cand["l2_lambda"]),
-            "hidden_dims": list(cand["hidden_dims"]),
-            "activation": str(cand["activation"]),
-            "best_val_acc": float(trial_result["best_val_acc"]),
-            "best_val_loss": float(trial_result["best_val_loss"]),
-            "checkpoint_path": str(trial_result["checkpoint_path"]),
-            "output_dir": str(trial_result["output_dir"]),
-        }
-        results.append(item)
-
-    results.sort(key=lambda x: x["best_val_acc"], reverse=True)
-
-    save_json(
-        os.path.join(config.output_dir, "search_results.json"),
-        {
-            "mode": mode,
-            "num_trials": len(results),
-            "results": results,
-        },
+def build_trial_config(config: SearchConfig, candidate: dict[str, Any], trial_idx: int, trial_dir: str) -> TrainConfig:
+    return TrainConfig(
+        data_root=config.data_root,
+        output_dir=trial_dir,
+        split_path=config.split_path,
+        image_size=config.image_size,
+        batch_size=config.batch_size,
+        epochs=config.epochs,
+        learning_rate=float(candidate["learning_rate"]),
+        lr_decay=config.lr_decay,
+        hidden_dims=tuple(candidate["hidden_dims"]),
+        activation=str(candidate["activation"]),
+        l2_lambda=float(candidate["l2_lambda"]),
+        val_ratio=config.val_ratio,
+        test_ratio=config.test_ratio,
+        seed=config.seed + trial_idx,
+        run_test_after_train=False,
     )
 
-    csv_path = os.path.join(config.output_dir, "search_results.csv")
+
+def success_row(trial_idx: int, candidate: dict[str, Any], trial_result: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "trial": trial_idx,
+        "learning_rate": float(candidate["learning_rate"]),
+        "l2_lambda": float(candidate["l2_lambda"]),
+        "hidden_dims": list(candidate["hidden_dims"]),
+        "activation": str(candidate["activation"]),
+        "best_val_acc": float(trial_result["best_val_acc"]),
+        "best_val_loss": float(trial_result["best_val_loss"]),
+        "checkpoint_path": str(trial_result["checkpoint_path"]),
+        "output_dir": str(trial_result["output_dir"]),
+        "status": "ok",
+    }
+
+
+def failed_row(trial_idx: int, candidate: dict[str, Any], trial_dir: str, error: Exception) -> dict[str, Any]:
+    return {
+        "trial": trial_idx,
+        "learning_rate": float(candidate["learning_rate"]),
+        "l2_lambda": float(candidate["l2_lambda"]),
+        "hidden_dims": list(candidate["hidden_dims"]),
+        "activation": str(candidate["activation"]),
+        "best_val_acc": float("nan"),
+        "best_val_loss": float("nan"),
+        "checkpoint_path": "",
+        "output_dir": str(trial_dir),
+        "status": f"failed: {error}",
+    }
+
+
+def write_csv(csv_path: str, rows: list[dict[str, Any]]) -> None:
     with open(csv_path, "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(
             f,
@@ -148,17 +135,62 @@ def run_search(config: SearchConfig) -> Dict[str, Any]:
                 "activation",
                 "best_val_acc",
                 "best_val_loss",
+                "status",
                 "checkpoint_path",
                 "output_dir",
             ],
         )
         writer.writeheader()
-        for row in results:
+        for row in rows:
             row_copy = dict(row)
             row_copy["hidden_dims"] = "-".join(str(v) for v in row_copy["hidden_dims"])
             writer.writerow(row_copy)
 
-    best = results[0] if results else {}
+
+def run_search(config: SearchConfig) -> dict[str, Any]:
+    ensure_dir(config.output_dir)
+
+    mode = config.mode.lower()
+    if mode not in {"grid", "random"}:
+        raise ValueError("mode must be 'grid' or 'random'")
+
+    candidates = grid_candidates(config) if mode == "grid" else random_candidates(config)
+
+    results: list[dict[str, Any]] = []
+    for idx, cand in enumerate(candidates, start=1):
+        trial_dir = os.path.join(config.output_dir, f"trial_{idx:03d}")
+        ensure_dir(trial_dir)
+
+        print(
+            f"[Search {idx}/{len(candidates)}] "
+            f"lr={cand['learning_rate']}, l2={cand['l2_lambda']}, "
+            f"hidden={cand['hidden_dims']}, act={cand['activation']}"
+        )
+
+        try:
+            train_cfg = build_trial_config(config, cand, idx, trial_dir)
+            trial_result = train_model(train_cfg)
+            item = success_row(idx, cand, trial_result)
+        except FloatingPointError as exc:
+            item = failed_row(idx, cand, trial_dir, exc)
+        results.append(item)
+
+    valid_results = [r for r in results if r.get("status") == "ok" and np.isfinite(r.get("best_val_acc", float("nan")))]
+    valid_results.sort(key=lambda x: x["best_val_acc"], reverse=True)
+
+    save_json(
+        os.path.join(config.output_dir, "search_results.json"),
+        {
+            "mode": mode,
+            "num_trials": len(results),
+            "results": results,
+        },
+    )
+
+    csv_path = os.path.join(config.output_dir, "search_results.csv")
+    write_csv(csv_path, results)
+
+    best = valid_results[0] if valid_results else {}
     summary = {
         "best": best,
         "results": results,

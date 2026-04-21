@@ -3,4 +3,4 @@
 *.md
 __pycache__
 EuroSAT_RGB/
-output/
+outputs/

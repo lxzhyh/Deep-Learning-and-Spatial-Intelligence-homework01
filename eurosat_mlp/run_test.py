@@ -2,27 +2,29 @@ from __future__ import annotations
 
 import argparse
 import os
+from typing import Sequence
 
 from src.trainer import evaluate_checkpoint
 
 
 def build_parser() -> argparse.ArgumentParser:
+    base_dir = os.path.dirname(__file__)
     parser = argparse.ArgumentParser(description="Evaluate trained EuroSAT MLP checkpoint")
     default_ckpt = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "outputs", "train_baseline", "best_model.npz")
+        os.path.join(base_dir, "outputs", "train_baseline", "best_model.npz")
     )
 
     parser.add_argument("--checkpoint", type=str, default=default_ckpt)
-    parser.add_argument("--data-root", type=str, default=os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "EuroSAT_RGB")))
+    parser.add_argument("--data-root", type=str, default=os.path.abspath(os.path.join(base_dir, "..", "EuroSAT_RGB")))
     parser.add_argument("--split-path", type=str, default="")
     parser.add_argument("--output-dir", type=str, default="")
     parser.add_argument("--batch-size", type=int, default=128)
     return parser
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     checkpoint_dir = os.path.dirname(args.checkpoint)
     split_path = args.split_path or os.path.join(checkpoint_dir, "split.json")
