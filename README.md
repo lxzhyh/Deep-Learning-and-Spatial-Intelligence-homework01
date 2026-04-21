@@ -1,14 +1,16 @@
 ## Requirements:
 Python 3.9+
+
 numpy>=1.24
+
 pillow>=9.0
+
 matplotlib>=3.7
 
 ## 1. 训练
-默认数据目录：
-- `EuroSAT_RGB/`
-默认输出目录：
-- `eurosat_mlp/outputs/train_baseline`
+默认数据目录：`EuroSAT_RGB/`
+
+默认输出目录：`eurosat_mlp/outputs/train_baseline`
 
 ```bash
 conda activate eurosat
@@ -30,8 +32,7 @@ python run_test.py \
   --output-dir outputs/test_eval
 ```
 
-测试结果保存在：
-- `outputs/test_eval`
+测试结果保存在：`outputs/test_eval`
 
 ## 3. 超参数搜索
 
